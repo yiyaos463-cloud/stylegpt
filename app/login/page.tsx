@@ -54,9 +54,11 @@ export default function LoginPage() {
         body: JSON.stringify({ email }),
       })
 
-      const data = await response.json()
+      const data = await response.json().catch(() => ({
+        error: tr('服务器返回了无效响应，请稍后重试', 'The server returned an invalid response. Please try again.'),
+      }))
 
-      if (response.ok) {
+      if (response.ok && data.success) {
         setSuccess(tr("验证码已发送到您的邮箱，请查收", "A verification code has been sent to your email"))
         setIsCodeSent(true)
         setCountdown(60) // 60秒倒计时
@@ -78,7 +80,7 @@ export default function LoginPage() {
           console.log(`📧 开发环境验证码: ${data.code}`)
         }
       } else {
-        setError(language === 'en' ? "Could not send the verification code" : (data.error || "发送验证码失败"))
+        setError(data.error || tr('发送验证码失败', 'Could not send the verification code'))
       }
     } catch (error) {
       console.error('发送验证码时出错:', error)

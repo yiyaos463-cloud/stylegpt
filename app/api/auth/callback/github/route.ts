@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { users, addUser, printDbStatus } from '@/lib/mock-db'
 import { createOAuthSuccessResponse } from '@/lib/oauth-success-response'
+import { oauthCallbackUrl, oauthReturnOrigin } from '@/lib/oauth-urls'
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const code = searchParams.get('code')
-    const state = searchParams.get('state') || 'http://localhost:3000'
+    const state = oauthReturnOrigin(request, searchParams.get('state'))
     
     if (!code) {
       return NextResponse.redirect(new URL('/login?error=github_auth_failed', request.url))
@@ -44,8 +45,7 @@ export async function GET(request: NextRequest) {
       return createOAuthSuccessResponse(request, state, 'github', userData)
     }
     
-    // 使用明确的redirect_uri，优先使用环境变量中的GITHUB_REDIRECT_URI
-    const redirectUri = process.env.GITHUB_REDIRECT_URI || `${process.env.APP_BASE_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000'}/api/auth/callback/github`
+    const redirectUri = oauthCallbackUrl(request, 'github')
     
     console.log('GitHub OAuth配置:', {
       clientId: githubClientId ? '已设置' : '未设置',

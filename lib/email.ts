@@ -116,6 +116,15 @@ async function sendMockEmail(options: EmailOptions): Promise<{ success: boolean;
 // 尝试使用Resend发送真实邮件（带重试机制）
 async function sendWithResend(options: EmailOptions): Promise<{ success: boolean; message?: string; data?: any }> {
   const resend = new Resend(process.env.RESEND_API_KEY!)
+  // Resend and SMTP may use different sender identities. In particular, a QQ
+  // SMTP address cannot be used as a Resend sender because qq.com is not a
+  // domain owned and verified by this application.
+  const configuredFrom = process.env.RESEND_FROM?.trim()
+    || process.env.EMAIL_FROM?.trim()
+  const fromName = process.env.EMAIL_FROM_NAME?.trim() || 'StyleGPT'
+  const from = configuredFrom
+    ? (configuredFrom.includes('<') ? configuredFrom : `${fromName} <${configuredFrom}>`)
+    : 'StyleGPT <onboarding@resend.dev>'
   
   // 重试3次
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -123,7 +132,7 @@ async function sendWithResend(options: EmailOptions): Promise<{ success: boolean
       console.log(`📧 [Resend尝试 ${attempt}/3] 发送到: ${options.to}`)
       
       const { data, error } = await resend.emails.send({
-        from: 'StyleGPT <onboarding@resend.dev>',
+        from,
         to: options.to,
         subject: options.subject,
         html: options.html,

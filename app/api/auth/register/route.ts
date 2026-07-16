@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyServerCode } from '@/lib/server-verification'
 import { getAllServerUsers, saveServerUser, createServerUser, printServerDbStatus } from '@/lib/server-database'
+import { verifyEmailVerificationToken } from '@/lib/email-verification-token'
 
 export async function POST(request: NextRequest) {
   try {
@@ -47,8 +47,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // 验证验证码
-    if (!verifyServerCode(email, verificationCode)) {
+    const verificationToken = request.cookies.get('stylegpt_email_verification')?.value
+    if (!verifyEmailVerificationToken(verificationToken, email, verificationCode)) {
       console.log('验证码检查失败:', {
         email,
         inputCode: verificationCode
@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
     const token = 'mock-token-' + Date.now() // 模拟token
     const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000 // 7天
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       message: '注册成功',
       user: {
@@ -91,6 +91,8 @@ export async function POST(request: NextRequest) {
       token,
       expiresAt
     })
+    response.cookies.delete('stylegpt_email_verification')
+    return response
 
   } catch (error) {
     console.error('注册时出错:', error)

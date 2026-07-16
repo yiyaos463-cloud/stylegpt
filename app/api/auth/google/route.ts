@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { oauthCallbackUrl, oauthReturnOrigin } from '@/lib/oauth-urls'
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
-  const redirectUri = searchParams.get('redirect_uri') || 'http://localhost:3000'
+  const redirectUri = oauthReturnOrigin(request, searchParams.get('redirect_uri'))
   
   const googleClientId = process.env.GOOGLE_CLIENT_ID
   
@@ -10,8 +11,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL('/login?error=google_not_configured', request.url))
   }
   
-  // 使用明确的redirect_uri，优先使用环境变量中的GOOGLE_REDIRECT_URI
-  const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || `${process.env.APP_BASE_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000'}/api/auth/callback/google`
+  const googleRedirectUri = oauthCallbackUrl(request, 'google')
   
   console.log('Google OAuth启动:', {
     clientId: googleClientId ? '已设置' : '未设置',

@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { users, addUser, printDbStatus } from '@/lib/mock-db'
 import { createOAuthSuccessResponse } from '@/lib/oauth-success-response'
+import { oauthCallbackUrl, oauthReturnOrigin } from '@/lib/oauth-urls'
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const code = searchParams.get('code')
-    const encodedState = searchParams.get('state') || 'http%3A%2F%2Flocalhost%3A3000'
-    const state = decodeURIComponent(encodedState) || 'http://localhost:3000'
+    const encodedState = searchParams.get('state')
+    const state = oauthReturnOrigin(request, encodedState ? decodeURIComponent(encodedState) : null)
     
     if (!code) {
       console.log('Google OAuth回调缺少code参数:', searchParams.toString())
@@ -44,8 +45,7 @@ export async function GET(request: NextRequest) {
       return createOAuthSuccessResponse(request, state, 'google', userData)
     }
     
-    // 使用明确的redirect_uri，优先使用环境变量中的GOOGLE_REDIRECT_URI
-    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${process.env.APP_BASE_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000'}/api/auth/callback/google`
+    const redirectUri = oauthCallbackUrl(request, 'google')
     
     console.log('Google OAuth配置:', {
       clientId: googleClientId ? '已设置' : '未设置',

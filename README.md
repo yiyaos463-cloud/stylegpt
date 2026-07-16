@@ -72,7 +72,9 @@ GITHUB_CLIENT_SECRET=your_github_client_secret
 GITHUB_REDIRECT_URI=http://localhost:3000/api/auth/callback/github
 
 # 邮件验证码：可选择 Resend 或 SMTP
+EMAIL_VERIFICATION_SECRET=replace_with_a_long_random_secret
 RESEND_API_KEY=your_resend_api_key
+RESEND_FROM=StyleGPT <no-reply@your-verified-domain.com>
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
 SMTP_SECURE=false
@@ -103,7 +105,7 @@ npm run build
 npm run start
 ```
 
-默认生产地址也是 `http://localhost:3000`。
+本地生产服务器默认监听 `http://localhost:3000`；部署后的公开地址应通过部署平台环境变量配置。
 
 也可以在部署前一次性执行完整检查：
 
@@ -148,6 +150,46 @@ public/templates/      可公开下载的模板文件
 5. 部署环境已安装 LibreOffice，或将 `SOFFICE_PATH` 指向可执行文件；否则下载功能正常，但最终 PDF 预览不可用。
 6. 当前邮箱账户数据保存在 `.data/`，历史文档二进制和记录主要保存在浏览器本地存储。部署到无持久磁盘的 Serverless 平台前，应将服务端账户和验证码存储迁移到正式数据库；普通持久化 Node 服务器可以直接使用当前实现。
 7. 不要将 `.env.local`、API Key、OAuth Secret 或 SMTP 密码提交到仓库。
+
+### Vercel OAuth 配置
+
+在 Vercel 项目的 Environment Variables 中使用生产域名，不能复制本地的 `localhost` 地址：
+
+```dotenv
+APP_BASE_URL=https://stylegpt-ten.vercel.app
+NEXTAUTH_URL=https://stylegpt-ten.vercel.app
+GOOGLE_REDIRECT_URI=https://stylegpt-ten.vercel.app/api/auth/callback/google
+GITHUB_REDIRECT_URI=https://stylegpt-ten.vercel.app/api/auth/callback/github
+EMAIL_VERIFICATION_SECRET=replace_with_a_long_random_secret
+```
+
+若使用 Resend 向任意用户邮箱发送验证码，`RESEND_FROM` 必须属于已在 Resend 验证的自有域名；默认的 `onboarding@resend.dev` 只能向 Resend 账号本人的邮箱发送测试邮件。`EMAIL_FROM` 则是 SMTP 发件地址，两者可以同时配置。QQ SMTP 生产环境示例：
+
+```dotenv
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=your_sender@qq.com
+SMTP_PASSWORD=QQ邮箱生成的SMTP授权码
+EMAIL_FROM=your_sender@qq.com
+EMAIL_FROM_NAME=StyleGPT
+```
+
+`SMTP_PASSWORD` 必须填写 QQ 邮箱开启 SMTP 服务后生成的授权码，不是 QQ 登录密码。
+
+Google Cloud Console 的 Authorized redirect URI 必须加入：
+
+```text
+https://stylegpt-ten.vercel.app/api/auth/callback/google
+```
+
+GitHub OAuth App 的 Authorization callback URL 必须设置为：
+
+```text
+https://stylegpt-ten.vercel.app/api/auth/callback/github
+```
+
+修改 Vercel 环境变量后必须重新部署，旧 Deployment 不会自动读取新值。生产代码也会拒绝把线上用户回调到 `localhost`，并自动使用当前部署域名作为保护性回退。
 
 ## 排版流程
 
