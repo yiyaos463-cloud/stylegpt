@@ -5,6 +5,7 @@ import type { CSSProperties } from "react"
 import Link from "next/link"
 import { ArrowLeft, Check, Download, Eye, FileText, Loader2, Pencil, Save, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { BrowserDocxPreview } from "@/components/browser-docx-preview"
 import { useToast } from "@/lib/toast"
 import { getGeneratedDocument, storeGeneratedDocument, type StoredGeneratedDocument } from "@/lib/generated-document-storage"
 import { applyEditorHtmlToDocx, type DocumentFormatSettings } from "@/lib/docx-format-editor"
@@ -113,7 +114,11 @@ function prepareEditorHtml(html: string, parsedContent: any, doubleColumn: boole
   return root.innerHTML
 }
 
-async function renderFinalDocxPreview(blob: Blob, fileName: string): Promise<Blob> {
+async function renderFinalDocxPreview(blob: Blob, fileName: string): Promise<Blob | null> {
+  const capabilityResponse = await fetch('/api/render-docx-preview', { cache: 'no-store' })
+  const capability = await capabilityResponse.json().catch(() => ({}))
+  if (!capabilityResponse.ok || capability.renderer !== 'libreoffice') return null
+
   const formData = new FormData()
   formData.append('file', new File([blob], fileName, {
     type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -141,17 +146,35 @@ export default function PreviewPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [viewMode, setViewMode] = useState<'exact' | 'edit'>('exact')
   const [previewPdfUrl, setPreviewPdfUrl] = useState('')
+  const [browserPreviewBlob, setBrowserPreviewBlob] = useState<Blob | null>(null)
   const [isRenderingPreview, setIsRenderingPreview] = useState(false)
   const [previewError, setPreviewError] = useState('')
 
   const updateExactPreview = async (blob: Blob, fileName: string) => {
     setIsRenderingPreview(true)
     setPreviewError('')
+    setBrowserPreviewBlob(null)
     try {
       const pdf = await renderFinalDocxPreview(blob, fileName)
-      setPreviewPdfUrl(URL.createObjectURL(pdf))
+      if (pdf) {
+        setPreviewPdfUrl(currentUrl => {
+          if (currentUrl) URL.revokeObjectURL(currentUrl)
+          return URL.createObjectURL(pdf)
+        })
+      } else {
+        setPreviewPdfUrl(currentUrl => {
+          if (currentUrl) URL.revokeObjectURL(currentUrl)
+          return ''
+        })
+        setBrowserPreviewBlob(blob)
+      }
     } catch (error) {
-      setPreviewError(language === 'en' ? 'Could not generate the final preview' : (error instanceof Error ? error.message : '最终预览生成失败'))
+      console.warn('服务器 PDF 预览不可用，改用浏览器 DOCX 预览:', error)
+      setPreviewPdfUrl(currentUrl => {
+        if (currentUrl) URL.revokeObjectURL(currentUrl)
+        return ''
+      })
+      setBrowserPreviewBlob(blob)
     } finally {
       setIsRenderingPreview(false)
     }
@@ -373,7 +396,11 @@ export default function PreviewPage() {
 
       <main className="px-4 py-10 md:px-10">
         <div className="mx-auto mb-4 flex max-w-[900px] items-center justify-between text-xs text-gray-500">
-          <span>{viewMode === 'exact' ? tr('最终文件预览 · 直接由当前 DOCX 渲染', 'Final file preview · rendered directly from the current DOCX') : tr('编辑模式 · 修改后保存会重新生成最终预览', 'Edit mode · saving changes regenerates the final preview')}</span>
+          <span>{viewMode === 'exact'
+            ? browserPreviewBlob
+              ? tr('最终 Word 文档 · 浏览器直接渲染', 'Final Word document · rendered directly in your browser')
+              : tr('最终文件预览 · 直接由当前 DOCX 渲染', 'Final file preview · rendered directly from the current DOCX')
+            : tr('编辑模式 · 修改后保存会重新生成最终预览', 'Edit mode · saving changes regenerates the final preview')}</span>
           <span>{isLetter ? 'US Letter' : 'A4'} · {isDoubleColumn ? tr('双栏', 'Two columns') : tr('单栏', 'Single column')}</span>
         </div>
         {viewMode === 'exact' ? (
@@ -388,6 +415,8 @@ export default function PreviewPage() {
               src={previewPdfUrl}
               className="mx-auto h-[calc(100vh-150px)] min-h-[720px] w-full max-w-[900px] rounded-lg border-0 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.12)]"
             />
+          ) : browserPreviewBlob ? (
+            <BrowserDocxPreview blob={browserPreviewBlob} />
           ) : (
             <div className="mx-auto max-w-xl rounded-xl border border-amber-200 bg-amber-50 p-6 text-center">
               <p className="font-medium text-amber-900">{tr('暂时无法生成最终文件预览', 'The final file preview is temporarily unavailable')}</p>

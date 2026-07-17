@@ -11,6 +11,7 @@
 import JSZip from 'jszip';
 import type { TemplateContentData } from './template-style-generator';
 import { makeDocxDirectlyEditable } from './docx-editability';
+import { getTopLevelBodyElements, transformTopLevelBodyElements } from './ooxml-body-elements';
 
 export type TemplateRole =
   | 'title'
@@ -559,21 +560,7 @@ function setReferenceMarker(paragraph: string, marker: string): string {
 }
 
 function normalizeReferenceParagraphOrder(body: string, order: 'numeric' | 'author-year'): string {
-  const elements: Array<{ start: number; end: number; tag: 'p' | 'tbl'; xml: string }> = [];
-  const opening = /<w:(p|tbl)\b/gi;
-  let cursor = 0;
-  while (cursor < body.length) {
-    opening.lastIndex = cursor;
-    const match = opening.exec(body);
-    if (!match) break;
-    const tag = match[1].toLowerCase() as 'p' | 'tbl';
-    const close = new RegExp(`<\\/w:${tag}>`, 'gi');
-    close.lastIndex = opening.lastIndex;
-    const end = close.exec(body);
-    if (!end) break;
-    elements.push({ start: match.index, end: end.index + end[0].length, tag, xml: body.slice(match.index, end.index + end[0].length) });
-    cursor = end.index + end[0].length;
-  }
+  const elements = getTopLevelBodyElements(body);
 
   const headingIndex = elements.findIndex(element => element.tag === 'p'
     && /^(?:references?|bibliography|参考文献)\s*[:：]?$/i.test(paragraphText(element.xml).replace(/^\d+(?:\.\d+)*[.)]?\s*/, '')));
@@ -605,7 +592,7 @@ function normalizeReferenceParagraphOrder(body: string, order: 'numeric' | 'auth
 
   const replacements = new Map(slots.map((slot, index) => [slot, sorted[index]]));
   let output = '';
-  cursor = 0;
+  let cursor = 0;
   elements.forEach((element, index) => {
     output += body.slice(cursor, element.start);
     output += replacements.get(index) || element.xml;
@@ -619,25 +606,7 @@ function transformTopLevelParagraphs(
   transform: (paragraph: string, index: number) => string,
   transformTable: (table: string) => string = table => table,
 ): string {
-  let cursor = 0;
-  let paragraphIndex = 0;
-  let result = '';
-  const opening = /<w:(p|tbl)\b/gi;
-  while (cursor < body.length) {
-    opening.lastIndex = cursor;
-    const match = opening.exec(body);
-    if (!match) return result + body.slice(cursor);
-    result += body.slice(cursor, match.index);
-    const tag = match[1].toLowerCase();
-    const close = new RegExp(`<\\/w:${tag}>`, 'gi');
-    close.lastIndex = opening.lastIndex;
-    const end = close.exec(body);
-    if (!end) return result + body.slice(match.index);
-    const element = body.slice(match.index, end.index + end[0].length);
-    result += tag === 'tbl' ? transformTable(element) : transform(element, paragraphIndex++);
-    cursor = end.index + end[0].length;
-  }
-  return result;
+  return transformTopLevelBodyElements(body, transform, transformTable);
 }
 
 function formatTableWithTemplateStyles(

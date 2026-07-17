@@ -32,7 +32,8 @@ StyleGPT 是一个 AI 驱动的学术 Word 文档排版系统。用户上传待�
 - Tailwind CSS、Radix UI、Lucide React
 - Qwen Plus（OpenAI 兼容接口）
 - Mammoth、JSZip、docx、pdf-parse
-- LibreOffice headless（最终 DOCX → PDF 预览）
+- LibreOffice headless（本地高保真 DOCX → PDF 预览）
+- docx-preview（Vercel 等无 LibreOffice 环境中的浏览器 DOCX 预览）
 
 ## 本地运行
 
@@ -147,9 +148,10 @@ public/templates/      可公开下载的模板文件
 2. `QWEN_API_KEY` 已在部署平台配置。
 3. Google 和 GitHub 控制台中的回调地址与生产域名完全一致。
 4. 邮件服务已配置并能发送验证码。
-5. 部署环境已安装 LibreOffice，或将 `SOFFICE_PATH` 指向可执行文件；否则下载功能正常，但最终 PDF 预览不可用。
+5. 部署环境安装 LibreOffice 或设置 `SOFFICE_PATH` 时使用高保真 PDF 预览；Vercel 等无 LibreOffice 环境会自动切换为浏览器 DOCX 预览，下载功能不受影响。
 6. 当前邮箱账户数据保存在 `.data/`，历史文档二进制和记录主要保存在浏览器本地存储。部署到无持久磁盘的 Serverless 平台前，应将服务端账户和验证码存储迁移到正式数据库；普通持久化 Node 服务器可以直接使用当前实现。
 7. 不要将 `.env.local`、API Key、OAuth Secret 或 SMTP 密码提交到仓库。
+8. 在 Vercel 的 Project Settings → Functions 中启用 Fluid Compute，使 `/api/process` 可以使用代码声明的 300 秒执行时限。最终 DOCX 使用流式响应，避免 Base64 膨胀触发响应大小限制；但上传到 Vercel Function 的文档与自定义模板合计仍应低于 4.5 MB。
 
 ### Vercel OAuth 配置
 
@@ -190,6 +192,8 @@ https://stylegpt-ten.vercel.app/api/auth/callback/github
 ```
 
 修改 Vercel 环境变量后必须重新部署，旧 Deployment 不会自动读取新值。生产代码也会拒绝把线上用户回调到 `localhost`，并自动使用当前部署域名作为保护性回退。
+
+若处理页长时间显示 92%，先在 Vercel 的 Logs 中查看 `/api/process`：`FUNCTION_INVOCATION_TIMEOUT` 表示未在执行时限内完成，`FUNCTION_PAYLOAD_TOO_LARGE` 表示上传文件超过平台限制。处理页会在 413、504 或客户端等待超过 4 分 45 秒时显示明确错误，不再无限等待。
 
 ## 排版流程
 

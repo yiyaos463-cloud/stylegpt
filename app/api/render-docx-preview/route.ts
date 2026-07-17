@@ -8,6 +8,24 @@ export const runtime = 'nodejs'
 export const maxDuration = 120
 
 const execFileAsync = promisify(execFile)
+let libreOfficeAvailability: Promise<boolean> | undefined
+
+function hasLibreOffice() {
+  if (!libreOfficeAvailability) {
+    const soffice = process.env.SOFFICE_PATH || 'soffice'
+    libreOfficeAvailability = execFileAsync(soffice, ['--headless', '--version'], {
+      timeout: 5_000,
+      maxBuffer: 256 * 1024,
+    }).then(() => true).catch(() => false)
+  }
+  return libreOfficeAvailability
+}
+
+export async function GET() {
+  return Response.json({ renderer: await hasLibreOffice() ? 'libreoffice' : 'browser' }, {
+    headers: { 'Cache-Control': 'no-store, max-age=0' },
+  })
+}
 
 function safeBaseName(name: string) {
   const value = path.basename(name).replace(/\.docx$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
@@ -17,6 +35,12 @@ function safeBaseName(name: string) {
 export async function POST(request: Request) {
   let workDir = ''
   try {
+    if (!await hasLibreOffice()) {
+      return Response.json({
+        error: '服务器未安装 LibreOffice，请使用浏览器 DOCX 预览',
+        code: 'BROWSER_PREVIEW_REQUIRED',
+      }, { status: 501 })
+    }
     const formData = await request.formData()
     const file = formData.get('file') as File | null
     if (!file || !file.name.toLowerCase().endsWith('.docx')) {

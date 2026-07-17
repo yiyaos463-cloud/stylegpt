@@ -25,6 +25,40 @@ const systemTemplateNames: Record<string, string> = {
   'gccce-en': 'GCCCE 2026 English',
 }
 
+type ProcessResult = {
+  success?: boolean
+  processId?: string
+  fileName?: string
+  fileBase64?: string
+  fileBlob?: Blob
+  mode?: string
+  recognizedData?: any
+  formattingInstructions?: any
+  qualityReport?: any
+}
+
+async function readProcessResult(response: Response): Promise<ProcessResult> {
+  const contentType = response.headers.get('content-type') || ''
+  if (!contentType.includes('application/vnd.stylegpt.document-stream')) {
+    return response.json()
+  }
+
+  const payload = await response.arrayBuffer()
+  if (payload.byteLength < 4) throw new Error('排版服务返回的文档数据不完整')
+  const metadataLength = new DataView(payload).getUint32(0, false)
+  const documentOffset = 4 + metadataLength
+  if (metadataLength <= 0 || documentOffset >= payload.byteLength) {
+    throw new Error('排版服务返回的文档数据无效')
+  }
+  const metadata = JSON.parse(new TextDecoder().decode(payload.slice(4, documentOffset))) as ProcessResult
+  return {
+    ...metadata,
+    fileBlob: new Blob([payload.slice(documentOffset)], {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }),
+  }
+}
+
 function createHistoryDescription(job: {
   template?: string | null
   templateFile?: File | null
@@ -61,7 +95,11 @@ function ProcessingContent() {
     const timer = window.setInterval(() => {
       setProgress(current => {
         if (current >= 92) return current
-        return Math.min(92, current + (current < 35 ? 5 : current < 70 ? 3 : 1))
+        const next = Math.min(92, current + (current < 35 ? 5 : current < 70 ? 3 : 1))
+        if (next === 92) {
+          setMessage(tr('服务器仍在生成最终 Word 文档，请勿关闭页面…', 'The server is still generating the final Word document. Please keep this page open…'))
+        }
+        return next
       })
     }, 900)
     return () => window.clearInterval(timer)
@@ -92,23 +130,35 @@ function ProcessingContent() {
         if (job.templateFile) formData.append('templateFile', job.templateFile)
         if (job.templateRules) formData.append('templateRules', JSON.stringify(job.templateRules))
 
-        const response = await fetch('/api/process', { method: 'POST', body: formData })
+        const controller = new AbortController()
+        const timeout = window.setTimeout(() => controller.abort(), 285_000)
+        const response = await fetch('/api/process', { method: 'POST', body: formData, signal: controller.signal })
+          .finally(() => window.clearTimeout(timeout))
         if (!response.ok) {
-          const body = await response.json().catch(() => ({}))
-          throw new Error(language === 'en' ? `Formatting service error (${response.status})` : (body.error || `排版服务返回错误 (${response.status})`))
+          if (response.status === 413) {
+            throw new Error(tr('文档和模板合计超过 Vercel 4.5 MB 上传限制，请压缩图片或使用更小的文件', 'The document and template exceed Vercel’s 4.5 MB upload limit. Compress images or use smaller files.'))
+          }
+          if (response.status === 504) {
+            throw new Error(tr('线上排版超过 Vercel 函数执行时限，请确认已启用 Fluid Compute 后重试', 'Formatting exceeded the Vercel Function duration. Enable Fluid Compute and try again.'))
+          }
+          const responseCopy = response.clone()
+          const body = await response.json().catch(async () => ({ error: await responseCopy.text().catch(() => '') }))
+          const serverMessage = typeof body.error === 'string' ? body.error : ''
+          throw new Error(serverMessage || (language === 'en' ? `Formatting service error (${response.status})` : `排版服务返回错误 (${response.status})`))
         }
 
-        const result = await response.json()
-        if (!result.success || !result.processId || !result.fileBase64) {
+        const result = await readProcessResult(response)
+        if (!result.success || !result.processId || (!result.fileBlob && !result.fileBase64)) {
           throw new Error(tr('排版服务没有返回有效文档', 'The formatting service did not return a valid document'))
         }
 
         setProgress(96)
         setMessage(tr('正在建立可编辑预览并保存历史记录…', 'Preparing the editable preview and saving the history record…'))
-        const blob = base64ToDocxBlob(result.fileBase64)
+        const blob = result.fileBlob || base64ToDocxBlob(result.fileBase64!)
+        const outputFileName = result.fileName || job.file.name.replace(/\.docx$/i, '_formatted.docx')
         await storeGeneratedDocument({
           id: result.processId,
-          fileName: result.fileName,
+          fileName: outputFileName,
           blob,
           createdAt: new Date().toISOString(),
           formattingInstructions: result.formattingInstructions || null,
@@ -121,7 +171,7 @@ function ProcessingContent() {
           processId: result.processId,
           generatedDocumentId: result.processId,
           fileName: job.file.name,
-          formattedFile: result.fileName,
+          formattedFile: outputFileName,
           generationMode: result.mode,
           parsedContent: result.recognizedData || null,
           formattingInstructions: result.formattingInstructions || null,
@@ -148,7 +198,7 @@ function ProcessingContent() {
           canDownload: true,
           icon: '📄',
           documentId: result.processId,
-          fileName: result.fileName,
+          fileName: outputFileName,
         })
 
         await deletePendingJob(jobId)
@@ -158,7 +208,9 @@ function ProcessingContent() {
           window.location.href = `/preview?processId=${result.processId}`
         }, 700)
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : tr('文档处理失败', 'Document processing failed')
+        const errorMessage = error instanceof DOMException && error.name === 'AbortError'
+          ? tr('处理时间超过 4 分 45 秒，请缩短文档后重试，或检查 Vercel Functions 是否启用了 Fluid Compute', 'Processing exceeded 4 minutes 45 seconds. Try a shorter document or verify that Fluid Compute is enabled for Vercel Functions.')
+          : error instanceof Error ? error.message : tr('文档处理失败', 'Document processing failed')
         console.error('排版任务失败:', error)
         setStatus('failed')
         setMessage(errorMessage)

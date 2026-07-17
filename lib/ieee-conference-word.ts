@@ -2,6 +2,7 @@ import JSZip from 'jszip'
 import type { FormattingRules } from './content-based-formatter'
 import type { TemplateContentData } from './template-style-generator'
 import { makeDocxDirectlyEditable } from './docx-editability'
+import { transformTopLevelBodyElements } from './ooxml-body-elements'
 
 type Role = 'title' | 'authors' | 'abstract' | 'keywords' | 'heading1' | 'heading2' | 'caption' | 'references' | 'body'
 
@@ -203,22 +204,7 @@ function transformTopLevel(
   transform: (paragraph: string, index: number) => string,
   transformTable: (table: string) => string = table => table,
 ): string {
-  let cursor = 0, index = 0, output = ''
-  const opening = /<w:(p|tbl)\b/gi
-  while (cursor < body.length) {
-    opening.lastIndex = cursor
-    const match = opening.exec(body)
-    if (!match) return output + body.slice(cursor)
-    output += body.slice(cursor, match.index)
-    const tag = match[1].toLowerCase()
-    const close = new RegExp(`<\\/w:${tag}>`, 'gi'); close.lastIndex = opening.lastIndex
-    const end = close.exec(body)
-    if (!end) return output + body.slice(match.index)
-    const element = body.slice(match.index, end.index + end[0].length)
-    output += tag === 'tbl' ? transformTable(element) : transform(element, index++)
-    cursor = end.index + end[0].length
-  }
-  return output
+  return transformTopLevelBodyElements(body, transform, transformTable)
 }
 
 const IEEE_A4_PAGE = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="793" w:bottom="2438" w:left="793" w:header="720" w:footer="720" w:gutter="0"/>'

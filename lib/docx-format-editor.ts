@@ -1,5 +1,6 @@
 import JSZip from 'jszip'
 import { makeDocxDirectlyEditable } from './docx-editability'
+import { transformTopLevelBodyElements } from './ooxml-body-elements'
 
 export interface DocumentFormatSettings {
   fontSize: number
@@ -233,24 +234,7 @@ function applyEditorBlockToParagraph(paragraph: string, block: HTMLElement): str
 }
 
 function transformBodyParagraphs(body: string, transform: (paragraph: string) => string): string {
-  let cursor = 0
-  let output = ''
-  const opening = /<w:(p|tbl)\b/gi
-  while (cursor < body.length) {
-    opening.lastIndex = cursor
-    const match = opening.exec(body)
-    if (!match) return output + body.slice(cursor)
-    output += body.slice(cursor, match.index)
-    const tag = match[1].toLowerCase()
-    const close = new RegExp(`<\\/w:${tag}>`, 'gi')
-    close.lastIndex = opening.lastIndex
-    const end = close.exec(body)
-    if (!end) return output + body.slice(match.index)
-    const element = body.slice(match.index, end.index + end[0].length)
-    output += tag === 'tbl' ? element : transform(element)
-    cursor = end.index + end[0].length
-  }
-  return output
+  return transformTopLevelBodyElements(body, paragraph => transform(paragraph))
 }
 
 /**

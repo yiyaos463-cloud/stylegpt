@@ -32,6 +32,7 @@ import { normalizeFormattingRules } from '@/lib/formatting-rules-normalizer';
 import { analyzeLatexFormatting } from '@/lib/latex-format-analyzer';
 import { readLatexProject } from '@/lib/latex-project-reader';
 import { runDocxFormatLoop } from '@/lib/docx-format-loop';
+import { getTopLevelBodyElements } from '@/lib/ooxml-body-elements';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -39,6 +40,10 @@ export const maxDuration = 300;
 const openai = new OpenAI({
   apiKey: process.env.QWEN_API_KEY,
   baseURL: process.env.QWEN_API_BASE || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  // Keep one slow model call from consuming the whole Vercel invocation. The
+  // SDK otherwise waits much longer than the page can provide useful feedback.
+  timeout: 90_000,
+  maxRetries: 1,
 });
 
 // 注意：当前业务空间专属域名下，qwen-max 返回的是非 OpenAI 兼容的简化格式
@@ -213,22 +218,9 @@ function decodeWordXml(value: string): string {
 
 function topLevelWordParagraphs(documentXml: string): string[] {
   const body = documentXml.match(/<w:body\b[^>]*>([\s\S]*?)<\/w:body>/i)?.[1] || '';
-  const paragraphs: string[] = [];
-  const opening = /<w:(p|tbl)\b/gi;
-  let cursor = 0;
-  while (cursor < body.length) {
-    opening.lastIndex = cursor;
-    const match = opening.exec(body);
-    if (!match) break;
-    const tag = match[1].toLowerCase();
-    const close = new RegExp(`<\\/w:${tag}>`, 'gi');
-    close.lastIndex = opening.lastIndex;
-    const end = close.exec(body);
-    if (!end) break;
-    if (tag === 'p') paragraphs.push(body.slice(match.index, end.index + end[0].length));
-    cursor = end.index + end[0].length;
-  }
-  return paragraphs;
+  return getTopLevelBodyElements(body)
+    .filter(element => element.tag === 'p')
+    .map(element => element.xml);
 }
 
 /**
@@ -353,9 +345,23 @@ async function recognizeWithAI(text: string): Promise<TemplateContentData | null
     references: [],
   };
 
+  // Long papers previously sent every chunk to Qwen one after another. On a
+  // deployment that could consume the complete function duration and leave the
+  // browser apparently parked at 92%. A small worker pool keeps the ordering
+  // deterministic while reducing total wall-clock time.
+  const chunkResults = new Array<TemplateContentData | null>(chunks.length).fill(null);
+  let nextChunk = 0;
+  const worker = async () => {
+    while (nextChunk < chunks.length) {
+      const i = nextChunk++;
+      console.log(`   识别第 ${i + 1}/${chunks.length} 块，长度: ${chunks[i].length}`);
+      chunkResults[i] = await recognizeChunk(chunks[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, () => worker()));
+
   for (let i = 0; i < chunks.length; i++) {
-    console.log(`   识别第 ${i + 1}/${chunks.length} 块，长度: ${chunks[i].length}`);
-    const chunkResult = await recognizeChunk(chunks[i]);
+    const chunkResult = chunkResults[i];
     if (!chunkResult) {
       console.warn(`   ⚠️ 第 ${i + 1} 块识别失败，跳过`);
       continue;
@@ -374,6 +380,53 @@ async function recognizeWithAI(text: string): Promise<TemplateContentData | null
   }
 
   return merged;
+}
+
+function compactRecognizedData(data: TemplateContentData): TemplateContentData {
+  return {
+    ...data,
+    // The full section bodies already exist in the generated DOCX. Sending
+    // them again inside JSON can double the response size on Vercel.
+    sections: (data.sections || []).map(section => ({ ...section, content: '' })),
+  };
+}
+
+async function createDocxStreamResponse(
+  blob: Blob,
+  metadata: Record<string, unknown>,
+): Promise<Response> {
+  const encoder = new TextEncoder();
+  const metadataBytes = encoder.encode(JSON.stringify({ ...metadata, success: true }));
+  const prefix = new Uint8Array(4);
+  new DataView(prefix.buffer).setUint32(0, metadataBytes.byteLength, false);
+  const documentBytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 64 * 1024;
+  let offset = 0;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(prefix);
+      controller.enqueue(metadataBytes);
+    },
+    pull(controller) {
+      if (offset >= documentBytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(documentBytes.byteLength, offset + chunkSize);
+      controller.enqueue(documentBytes.subarray(offset, end));
+      offset = end;
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/vnd.stylegpt.document-stream',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
 }
 
 async function correctWithAI(
@@ -530,14 +583,11 @@ export async function POST(request: NextRequest) {
       const recognizedData = await completeConferenceRequiredContent(await extractAndRecognize(file), 'IEEE');
       const docBlob = await applyIEEEConferenceFormattingToDocx(file, recognizedData);
       const quality = await runDocxFormatLoop(docBlob, IEEE_CONFERENCE_RULES, { allowCorrection: false });
-      const buffer = await quality.blob.arrayBuffer();
-      return NextResponse.json({
-        success: true,
+      return createDocxStreamResponse(quality.blob, {
         processId,
         fileName: file.name.replace(/\.[^/.]+$/, '') + '_IEEE_conference.docx',
-        fileBase64: Buffer.from(buffer).toString('base64'),
         mode: 'ieee-system-template',
-        recognizedData,
+        recognizedData: compactRecognizedData(recognizedData),
         formattingInstructions: formattingRulesToInstructions(IEEE_CONFERENCE_RULES),
         qualityReport: quality.report,
         message: '已一键套用系统内置 IEEE Conference Word 模板，并保留原文图片、表格与公式',
@@ -551,14 +601,11 @@ export async function POST(request: NextRequest) {
       ), 'author-year');
       const docBlob = await applyICEESubmissionFormattingToDocx(file, recognizedData);
       const quality = await runDocxFormatLoop(docBlob, ICEE_SUBMISSION_RULES, { allowCorrection: false });
-      const buffer = await quality.blob.arrayBuffer();
-      return NextResponse.json({
-        success: true,
+      return createDocxStreamResponse(quality.blob, {
         processId,
         fileName: file.name.replace(/\.[^/.]+$/, '') + '_ICEE_ICCE2026.docx',
-        fileBase64: Buffer.from(buffer).toString('base64'),
         mode: 'icee-system-template',
-        recognizedData,
+        recognizedData: compactRecognizedData(recognizedData),
         formattingInstructions: formattingRulesToInstructions(ICEE_SUBMISSION_RULES),
         qualityReport: quality.report,
         message: '已套用 ICEE / ICCE 2026 官方 Word 作者指南：A4 单栏、Arial/Times 字体体系、摘要双侧缩进、运行式三级标题及作者年份参考文献',
@@ -572,14 +619,11 @@ export async function POST(request: NextRequest) {
       ), 'numeric');
       const docBlob = await applyICEELSubmissionFormattingToDocx(file, recognizedData);
       const quality = await runDocxFormatLoop(docBlob, ICEEL_SUBMISSION_RULES, { allowCorrection: false });
-      const buffer = await quality.blob.arrayBuffer();
-      return NextResponse.json({
-        success: true,
+      return createDocxStreamResponse(quality.blob, {
         processId,
         fileName: file.name.replace(/\.[^/.]+$/, '') + '_ICEEL_submission.docx',
-        fileBase64: Buffer.from(buffer).toString('base64'),
         mode: 'iceel-system-template',
-        recognizedData,
+        recognizedData: compactRecognizedData(recognizedData),
         formattingInstructions: formattingRulesToInstructions(ICEEL_SUBMISSION_RULES),
         qualityReport: quality.report,
         message: '已一键套用 ICEEL 官方 ACM Word 投稿模板的真实命名样式，并保留原文图片、表格、公式及其他 Word 对象',
@@ -590,14 +634,11 @@ export async function POST(request: NextRequest) {
       const recognizedData = normalizeReferenceStyle(await extractAndRecognize(file), 'author-year');
       const docBlob = await applyGCCCEFormattingToDocx(file, recognizedData);
       const quality = await runDocxFormatLoop(docBlob, GCCCE_EN_RULES, { allowCorrection: false });
-      const buffer = await quality.blob.arrayBuffer();
-      return NextResponse.json({
-        success: true,
+      return createDocxStreamResponse(quality.blob, {
         processId,
         fileName: file.name.replace(/\.[^/.]+$/, '') + '_GCCCE2026_EN.docx',
-        fileBase64: Buffer.from(buffer).toString('base64'),
         mode: 'gccce-en-system-template',
-        recognizedData,
+        recognizedData: compactRecognizedData(recognizedData),
         formattingInstructions: formattingRulesToInstructions(GCCCE_EN_RULES),
         qualityReport: quality.report,
         message: '已套用 GCCCE 2026 English 官方 Word 模板：A4、四边 2 cm、43 行页面网格、GCCCE2026 页眉及英文 Times 字体体系。已按双盲投稿模式移除作者区和致谢；提交前仍须人工检查自引、资助信息及其他身份线索。',
@@ -669,15 +710,11 @@ export async function POST(request: NextRequest) {
       }
       const quality = await runDocxFormatLoop(docBlob, templateFormattingRules, { allowCorrection: extension !== 'docx' });
       docBlob = quality.blob;
-      const buffer = await docBlob.arrayBuffer();
-
-      return NextResponse.json({
-        success: true,
+      return createDocxStreamResponse(docBlob, {
         processId,
         fileName: file.name.replace(/\.[^/.]+$/, '') + '_formatted.docx',
-        fileBase64: Buffer.from(buffer).toString('base64'),
         mode,
-        recognizedData,
+        recognizedData: compactRecognizedData(recognizedData),
         formattingInstructions: formattingRulesToInstructions(templateFormattingRules),
         qualityReport: quality.report,
         message,
@@ -704,15 +741,11 @@ export async function POST(request: NextRequest) {
       file.name.replace(/\.[^/.]+$/, '') + '_formatted.docx',
     );
     const quality = await runDocxFormatLoop(docBlob, formattingRules);
-    const buffer = await quality.blob.arrayBuffer();
-
-    return NextResponse.json({
-      success: true,
+    return createDocxStreamResponse(quality.blob, {
       processId,
       fileName: file.name.replace(/\.[^/.]+$/, '') + '_formatted.docx',
-      fileBase64: Buffer.from(buffer).toString('base64'),
       mode: 'default-styled',
-      recognizedData,
+      recognizedData: compactRecognizedData(recognizedData),
       formattingInstructions: formattingRulesToInstructions(formattingRules),
       qualityReport: quality.report,
     });
